@@ -98,9 +98,7 @@ logic [PC_WIDTH - 1:0]         target_pc_jalr;
 
 logic [PC_WIDTH - 1:0]         target_pc_jump;
 
-<$ for branch in range(bp_ways_num): $>
 logic [PC_WIDTH - 1:0]         target_pc_branch [0:BP_WAYS_NUM - 1];
-<$ end $>
 
 // PC change
 
@@ -321,10 +319,10 @@ assign exception[</ way />].valid = illegal_instr[</ way />];
 assign flush = goto_v | goto_ras_v;  // if any PC change
 
 // stall
-assign stall = // egress registers are free or
-               ~(|rau_raw_instr_v_i) |
-               // no incoming stall (guarantees further propagation)
-               ~stall_i;
+assign stall = // egress registers are not free and
+               (|rau_raw_instr_v_i) &
+               // incoming stall (stops further propogation)
+               stall_i;
 
 // blocking instructions processing
 
@@ -418,12 +416,12 @@ assign ru_window_pc_o  = ru_window_pc_egr_ff;
 function automatic logic [WAY_PTR_WIDTH - 1:0] ptr_for_first_asserted_bit_f (
     input logic [WAYS_NUM - 1:0] vec_i
   );
-  ptr_for_first_asserted_bit_f = WAY_PTR_WIDTH'('x);
+  priority case (1'b1)
 <$ for way in range(pipeline_width): $>
-  if (vec_i[</ way />] == 1'b1) begin
-    ptr_for_first_asserted_bit_f = WAY_PTR_WIDTH'();
-  end
+    vec_i[</ way />]: ptr_for_first_asserted_bit_f = WAY_PTR_WIDTH'(</ way />);
 <$ end $>
+    default:          ptr_for_first_asserted_bit_f = WAY_PTR_WIDTH'('x);
+  endcase
 endfunction
 
 

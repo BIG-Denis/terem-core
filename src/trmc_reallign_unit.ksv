@@ -9,13 +9,13 @@
 module </ module_id />_reallign_unit
 import </ module_id />_pkg::*;
 #(
-  parameter  int unsigned RESET_PC      = unsigned'(int'('0)),
-
   localparam int unsigned WAYS_NUM      = PIPELINE_WIDTH,
   localparam int unsigned WAY_PTR_WIDTH = $clog2(WAYS_NUM)
 ) (
 
 ////////////////////////////// EXTERNAL SIGNALS DECLARATION /////////////////////////////
+
+  input  logic [PC_WIDTH - 1:0]            strap_reset_pc_c,
 
   input  logic                             clk_i,
   input  logic                             rstn_i,
@@ -138,7 +138,6 @@ logic [DATA_WIDTH - 1:0]                 jump_imm;
 
 logic [WAYS_NUM - 1:0]                   processing_before_branch;
 logic [WAYS_NUM - 1:0]                   processing_before_jump;
-logic [WAYS_NUM - 1:0]                   processing_instr;
 
 logic                                    all_instructions_processed;
 
@@ -250,9 +249,10 @@ assign base_pc_en = // goto some PC
                     // new instructions (PC increment)
                     iq_instr_pack_v_i & ~stall_i & all_instructions_processed;
 
+//! FIXME: Possible synthesys issues? Need to change to synchnorous soft-reset and no hard-reset
 always_ff @(posedge clk_i or negedge rstn_i) begin
   if (~rstn_i) begin
-    base_pc_ff <= RESET_PC;
+    base_pc_ff <= strap_reset_pc_c;
   end
   else begin
     if (base_pc_en) begin
@@ -287,6 +287,7 @@ assign window_pc.is_long_instr_vec = is_long_instr;
 
 // find BJ instructions
 
+//! TODO: Add new types when implementing C extension
 <$ for instr_dec in range(pipeline_width): $>
 //   instruction </ instr_dec />
 assign is_branch_vec[</ instr_dec />] = (realligned_instr[</ instr_dec />][6:0] == 7'b1100011);  // branch
@@ -297,15 +298,22 @@ assign is_jalr_vec  [</ instr_dec />] = (realligned_instr[</ instr_dec />][6:0] 
 
 // pending branch and jumps vectors
 
-assign is_pending_jump_instr   = (is_jal_vec | is_jalr_vec) & ~processed_ff;
-assign is_pending_branch_instr = is_branch_vec & ~processed_ff;
+assign is_pending_jump_instr   = (is_jal_vec | is_jalr_vec) &
+                                 ~processed_ff &
+                                 ~processing_before_jump &
+                                 {WAYS_NUM{iq_instr_pack_v_i}};
+
+assign is_pending_branch_instr = is_branch_vec &
+                                 ~processed_ff &
+                                 ~processing_before_branch &
+                                 {WAYS_NUM{iq_instr_pack_v_i}};
 
 // find first jump instruction
 
 always_comb begin
   priority case (1'b1)
 <$ for instr_dec in range(pipeline_width): $>
-    is_pending_jump_instr[</ instr_dec />] & ~processed_ff[</ instr_dec />]: begin
+    is_pending_jump_instr[</ instr_dec />]: begin
       jump_instr_ptr = WAY_PTR_WIDTH'(</ instr_dec />);
       is_jal_v     = is_jal_vec   [</ instr_dec />];
       is_jalr_v    = is_jalr_vec  [</ instr_dec />];
@@ -333,7 +341,7 @@ always_comb begin
   // find </ branch_way /> branch
   priority case (1'b1)
 <$   for instr_dec in range(branch_way, pipeline_width): $>
-    is_pending_branch_instr[</ instr_dec />] & ~processed_branch[</ instr_dec />]: begin
+    is_pending_branch_instr[</ instr_dec />]: begin
       is_branch_v     [</ branch_way />] = 1'b1;
       branch_instr_ptr[</ branch_way />] = WAY_PTR_WIDTH'(</ instr_dec />);
       processed_branch[</ instr_dec />]  = 1'b1;
@@ -351,7 +359,7 @@ always_comb begin
   // find first overflowing branch
   priority case (1'b1)
 <$ for instr_dec in range(bp_ways_num, pipeline_width): $>
-    is_pending_branch_instr[</ instr_dec />] & ~processed_branch[</ instr_dec />]: begin
+    is_pending_branch_instr[</ instr_dec />]: begin
       branch_ovfl_v         = 1'b1;
       branch_instr_ovfl_ptr = WAY_PTR_WIDTH'(</ instr_dec />);
     end
@@ -428,8 +436,8 @@ assign processing_before_jump   = is_jump_v
 
 assign processed_en   = (iq_instr_pack_v_i & ~stall_i) | flush_i;
 
-assign processed_next = (flush_i | all_instructions_processed)
-                          // clear if all instructions processed or flush
+assign processed_next = (all_instructions_processed | dec_goto_v_i | flush_i)
+                          // clear if all instructions processed or changed PC or flush
                           ? WAYS_NUM'('0)
                           // otherwise add newly processed instructions
                           : processed_ff | (processing_before_branch & processing_before_jump);
@@ -459,7 +467,7 @@ assign iq_halfword_read_num =
 <$ end $>
                               IQ_READ_WIDTH'('0);
 
-assign iq_read_num = (iq_instr_pack_v_i & all_instructions_processed)
+assign iq_read_num = (iq_instr_pack_v_i & all_instructions_processed & ~stall_i)
                        // number of 2-bytes read words if all instructuions processed
                        ? iq_halfword_read_num
                        // otherwize no reads are countered
@@ -490,7 +498,7 @@ end
 
 // raw instructions
 
-assign dec_raw_instr_en   = dec_raw_instr_v_next;
+assign dec_raw_instr_en   = dec_raw_instr_v_next & ~stall_i;
 
 assign dec_raw_instr_next = realligned_instr;
 
@@ -524,7 +532,7 @@ end
 
 // PC, IMM and ptr for jumps
 
-assign dec_jump_pc_imm_en = is_jump_v;
+assign dec_jump_pc_imm_en = is_jump_v & ~stall_i;
 
 assign dec_jump_instr_pc_next = instr_pc[jump_instr_ptr];
 assign dec_jump_imm_next      = jump_imm;
@@ -540,7 +548,7 @@ end
 
 // PC, IMM and ptr for branches
 
-assign dec_branch_pc_imm_en = is_branch_v;
+assign dec_branch_pc_imm_en = is_branch_v & ~stall_i;
 
 <$ for branch in range(bp_ways_num): $>
 assign dec_branch_instr_pc_next[</ branch />] = instr_pc[branch_instr_ptr[</ branch />]];
@@ -562,10 +570,14 @@ end
 
 // window PC
 
-assign dec_window_pc_en = // all valid instructions processed
-                          (iq_instr_pack_v_i & all_instructions_processed) |
-                          // or none of them were processed (starting coniditions)
-                          (iq_instr_pack_v_i & ~(|processed_ff));
+assign dec_window_pc_en = // update only if not stalled
+                          ~stall &
+                          (
+                            // all valid instructions processed
+                            (iq_instr_pack_v_i & all_instructions_processed) |
+                            // or none of them were processed (starting coniditions)
+                            (iq_instr_pack_v_i & ~(|processed_ff));
+                          );
 
 assign dec_window_pc_next = window_pc;
 

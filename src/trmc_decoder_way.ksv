@@ -344,7 +344,7 @@ always_comb begin
 
         case (func3)
           3'h0: begin
-            dec_ctrls.pe_ctrls.dmem.word_pt = WORD;
+            dec_ctrls.pe_ctrls.dmem.word_pt = BYTE_U;
             illegal_instr                   = 1'b0;
           end
           3'h1: begin
@@ -352,7 +352,7 @@ always_comb begin
             illegal_instr                   = 1'b0;
           end
           3'h2: begin
-            dec_ctrls.pe_ctrls.dmem.word_pt = BYTE_U;
+            dec_ctrls.pe_ctrls.dmem.word_pt = WORD;
             illegal_instr                   = 1'b0;
           end
           default: begin
@@ -509,7 +509,7 @@ always_comb begin
 
       end
 
-      5'b11100: begin  // ecall/ebreak/mret/wfi/csr etc.
+      5'b11100: begin  // system: ecall/ebreak/mret/wfi/csr etc.
 
         //! TODO: Support later
         // For now NOP: x0 = x0 + 0 and assert illegal_instr
